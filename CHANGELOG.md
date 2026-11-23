@@ -2,6 +2,23 @@
 
 All notable changes to the Social0 MCP server are documented here.
 
+## [0.6.0] - 2026-11-23
+
+### Added
+
+- Team workspaces: `list_workspaces`, and an optional `workspace_id` on every posts, accounts, media, analytics and inbox tool. Without it, tools act on your personal accounts as before; with it, your role in that workspace decides what you can do
+- Account tools: `whoami`, `connect_account` (returns a link for the user to open), `disconnect_account`
+- Post tools: `delete_posts` (up to 100 drafts or scheduled posts), `duplicate_post`, `post_again`, `get_post_events`, `set_auto_plug` / `cancel_auto_plug`, `set_auto_repost` / `cancel_auto_repost`
+- Webhook tools: `list_webhooks`, `create_webhook`, `get_webhook`, `update_webhook`, `delete_webhook`, `list_webhook_deliveries`, `test_webhook`
+
+### Changed
+
+- Server version reported as `0.6.0`; MCP SDK floor `^1.30.0`
+
+### Fixed
+
+- A retried `publish_now`, `publish_post`, `schedule_content` or `create_draft` call no longer creates a second post. Each call sends an `Idempotency-Key`: the new optional `idempotency_key` argument, or one derived from the tool and the exact request within a 10 minute window. `schedule_content` and `create_draft` used to send none, and the publish tools sent a new random key per call.
+
 ## [0.5.0] - 2026-09-04
 
 ### Added
@@ -13,7 +30,6 @@ All notable changes to the Social0 MCP server are documented here.
 
 ### Changed
 
-- Raised `@modelcontextprotocol/sdk` floor from `^1.12.1` to `^1.30.0` so scanners stop flagging patched CVEs
 - `social0://docs/when-to-use` and `social0://docs/onboarding` describe the analytics and inbox surface and the `analytics:read` / `inbox:read` / `inbox:write` scopes
 - Server version reported as `0.5.0`
 - `list_inbox_comments` / `list_inbox_dms` follow `next_before` once when a page is empty but `has_more` is true, and otherwise say `0 … on this page` with the cursor so a model neither stops early nor loops

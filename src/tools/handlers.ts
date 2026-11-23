@@ -1,8 +1,19 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Social0ApiError } from "../api/client.js";
-import { accountsApi, mediaApi, postsApi, publishApi } from "../api/index.js";
+import { accountsApi, mediaApi, postsApi, publishApi, webhooksApi } from "../api/index.js";
 import { formatPlatformSuggestions, suggestPlatforms, inferPostFormForSuggestion } from "../api/platform-suggestions.js";
 import type {
+  ConnectAccountInput,
+  CreateWebhookInput,
+  DeletePostsInput,
+  DisconnectAccountInput,
+  ListWebhookDeliveriesInput,
+  PostActionInput,
+  PostIdInput,
+  SetAutoPlugInput,
+  SetAutoRepostInput,
+  UpdateWebhookInput,
+  WebhookIdInput,
   CreatePostInput,
   DeletePostInput,
   GetPostInput,
@@ -18,7 +29,7 @@ import type {
 } from "../schemas/tools.js";
 import type { Platform } from "../types/index.js";
 import { formatAccountsList, formatPostSummary, resolveAccountIds } from "../utils/accounts.js";
-import { formatToolError, resolveUploadMediaInput } from "../utils/index.js";
+import { formatToolError, isUuid, resolveUploadMediaInput } from "../utils/index.js";
 import { resolvePostFormFromMediaIds, validatePlatformsForForm } from "../utils/post-form.js";
 
 function textResult(text: string, isError = false): CallToolResult {
@@ -40,12 +51,28 @@ function handleApiError(context: string, error: unknown): CallToolResult {
   return textResult(formatToolError(context, message), true);
 }
 
+/**
+ * Connected accounts, only when a target is named by platform and needs
+ * looking up. When every target is already an account UUID there is nothing
+ * to resolve: the API validates ownership and the post form itself, so the
+ * extra GET /v1/accounts (and its rate-limit cost) is skipped.
+ */
+async function accountsForTargets(
+  platforms: string[],
+): Promise<Awaited<ReturnType<typeof accountsApi.listAccounts>> | null> {
+  if (platforms.length > 0 && platforms.every((p) => isUuid(p))) return null;
+  return accountsApi.listAccounts();
+}
+
 async function resolveAccountsForPost(
   context: string,
   platforms: string[],
-  accounts: Awaited<ReturnType<typeof accountsApi.listAccounts>>,
+  accounts: Awaited<ReturnType<typeof accountsApi.listAccounts>> | null,
   media?: string[],
 ): Promise<{ accountIds: string[]; error?: CallToolResult }> {
+  if (accounts === null) {
+    return { accountIds: [...new Set(platforms.map((p) => p.toLowerCase()))] };
+  }
   const { accountIds, errors } = resolveAccountIds(platforms, accounts);
   if (errors.length > 0) {
     return { accountIds: [], error: textResult(formatToolError(context, errors.join("; ")), true) };
@@ -136,7 +163,7 @@ export async function handleListAccounts(): Promise<CallToolResult> {
 
 export async function handleCreatePost(input: CreatePostInput): Promise<CallToolResult> {
   try {
-    const accounts = await accountsApi.listAccounts();
+    const accounts = await accountsForTargets(input.platforms);
     const { accountIds, error } = await resolveAccountsForPost(
       "create draft",
       input.platforms,
@@ -145,12 +172,15 @@ export async function handleCreatePost(input: CreatePostInput): Promise<CallTool
     );
     if (error) return error;
 
-    const created = await postsApi.createPost({
-      content: input.content,
-      platforms: accountIds,
-      ...(input.media ? { media: input.media } : {}),
-      ...(input.platform_options ? { platform_options: input.platform_options } : {}),
-    });
+    const created = await postsApi.createPost(
+      {
+        content: input.content,
+        platforms: accountIds,
+        ...(input.media ? { media: input.media } : {}),
+        ...(input.platform_options ? { platform_options: input.platform_options } : {}),
+      },
+      input.idempotency_key,
+    );
 
     const post = await postsApi.getPost(created.id);
 
@@ -273,7 +303,7 @@ export async function handlePublishPost(input: PublishPostInput): Promise<CallTo
     });
     if (updateError) return updateError;
 
-    const result = await postsApi.publishPost(input.post_id);
+    const result = await postsApi.publishPost(input.post_id, input.idempotency_key);
 
     return jsonResult({
       success: true,
@@ -341,7 +371,7 @@ export async function handleUploadMedia(input: UploadMediaInput): Promise<CallTo
 
 export async function handlePublishNow(input: PublishNowInput): Promise<CallToolResult> {
   try {
-    const accounts = await accountsApi.listAccounts();
+    const accounts = await accountsForTargets(input.platforms);
     const { accountIds, error } = await resolveAccountsForPost(
       "publish now",
       input.platforms,
@@ -350,12 +380,15 @@ export async function handlePublishNow(input: PublishNowInput): Promise<CallTool
     );
     if (error) return error;
 
-    const result = await postsApi.publishNow({
-      content: input.content,
-      platforms: accountIds,
-      ...(input.media ? { media: input.media } : {}),
-      ...(input.platform_options ? { platform_options: input.platform_options } : {}),
-    });
+    const result = await postsApi.publishNow(
+      {
+        content: input.content,
+        platforms: accountIds,
+        ...(input.media ? { media: input.media } : {}),
+        ...(input.platform_options ? { platform_options: input.platform_options } : {}),
+      },
+      input.idempotency_key,
+    );
 
     return jsonResult({
       success: true,
@@ -372,7 +405,7 @@ export async function handlePublishNow(input: PublishNowInput): Promise<CallTool
 
 export async function handleScheduleContent(input: ScheduleContentInput): Promise<CallToolResult> {
   try {
-    const accounts = await accountsApi.listAccounts();
+    const accounts = await accountsForTargets(input.platforms);
     const { accountIds, error } = await resolveAccountsForPost(
       "schedule content",
       input.platforms,
@@ -381,13 +414,16 @@ export async function handleScheduleContent(input: ScheduleContentInput): Promis
     );
     if (error) return error;
 
-    const result = await postsApi.scheduleContent({
-      content: input.content,
-      platforms: accountIds,
-      scheduledAt: input.scheduled_at,
-      ...(input.media ? { media: input.media } : {}),
-      ...(input.platform_options ? { platform_options: input.platform_options } : {}),
-    });
+    const result = await postsApi.scheduleContent(
+      {
+        content: input.content,
+        platforms: accountIds,
+        scheduledAt: input.scheduled_at,
+        ...(input.media ? { media: input.media } : {}),
+        ...(input.platform_options ? { platform_options: input.platform_options } : {}),
+      },
+      input.idempotency_key,
+    );
 
     return jsonResult({
       success: true,
@@ -467,3 +503,126 @@ export async function handleSuggestBestPlatforms(
     return handleApiError("suggest platforms", error);
   }
 }
+
+/** One API call, its JSON (plus an optional note for the model) as the result. */
+async function jsonCall(
+  context: string,
+  call: () => Promise<unknown>,
+  message?: string | ((data: any) => string),
+): Promise<CallToolResult> {
+  try {
+    const data = (await call()) ?? { success: true };
+    if (!message) return jsonResult(data);
+    const note = typeof message === "string" ? message : message(data);
+    return jsonResult(typeof data === "object" && !Array.isArray(data) ? { ...data, message: note } : { data, message: note });
+  } catch (error) {
+    return handleApiError(context, error);
+  }
+}
+
+export const handleWhoami = () => jsonCall("whoami", () => accountsApi.getMe());
+
+export const handleListWorkspaces = () =>
+  jsonCall(
+    "list workspaces",
+    async () => ({ data: await accountsApi.listWorkspaces() }),
+    "Pass a workspace's id as workspace_id to act inside it. Without workspace_id, tools act on the user's personal accounts.",
+  );
+
+export const handleConnectAccount = (input: ConnectAccountInput) =>
+  jsonCall(
+    "connect account",
+    () => accountsApi.connectAccount(input.platform),
+    "Give authorization_url to the user to open in their browser and approve. Then call list_accounts to confirm.",
+  );
+
+export const handleDisconnectAccount = (input: DisconnectAccountInput) =>
+  jsonCall(
+    "disconnect account",
+    () => accountsApi.disconnectAccount(input.account_id),
+    `Account ${input.account_id} disconnected.`,
+  );
+
+export const handleDeletePosts = (input: DeletePostsInput) =>
+  jsonCall("delete posts", () => postsApi.bulkDeletePosts(input.ids));
+
+export const handleDuplicatePost = (input: PostActionInput) =>
+  jsonCall(
+    "duplicate post",
+    () => postsApi.duplicatePost(input.post_id, input.idempotency_key),
+    (d: { id: string }) => `Draft copy created (${d.id}). Edit it with update_draft, then publish_post or schedule_post.`,
+  );
+
+export const handlePostAgain = (input: PostActionInput) =>
+  jsonCall(
+    "post again",
+    () => postsApi.postAgain(input.post_id, input.idempotency_key),
+    (d: { tracking_id: string | null }) =>
+      d.tracking_id
+        ? `Published as a new post. Use get_publish_status with tracking_id=${d.tracking_id} to monitor.`
+        : "New post created.",
+  );
+
+export const handleSetAutoPlug = ({ post_id, ...body }: SetAutoPlugInput) =>
+  jsonCall("set auto-plug", () =>
+    postsApi.setAutoPlug(post_id, {
+      metric: body.metric,
+      threshold: body.threshold,
+      message: body.message,
+      ...(body.account_id ? { account_id: body.account_id } : {}),
+    }),
+  );
+
+export const handleCancelAutoPlug = (input: PostIdInput) =>
+  jsonCall("cancel auto-plug", () => postsApi.cancelAutoPlug(input.post_id), "Auto-plug cancelled.");
+
+export const handleSetAutoRepost = ({ post_id, ...body }: SetAutoRepostInput) =>
+  jsonCall("set auto-repost", () =>
+    postsApi.setAutoRepost(post_id, {
+      ...(body.interval_hours !== undefined ? { interval_hours: body.interval_hours } : {}),
+      ...(body.max_reposts !== undefined ? { max_reposts: body.max_reposts } : {}),
+      ...(body.message !== undefined ? { message: body.message } : {}),
+      ...(body.active !== undefined ? { active: body.active } : {}),
+    }),
+  );
+
+export const handleCancelAutoRepost = (input: PostIdInput) =>
+  jsonCall("cancel auto-repost", () => postsApi.cancelAutoRepost(input.post_id), "Auto-repost cancelled.");
+
+export const handleGetPostEvents = (input: PostIdInput) =>
+  jsonCall("get post events", () => postsApi.getPostEvents(input.post_id));
+
+export const handleListWebhooks = () => jsonCall("list webhooks", () => webhooksApi.listWebhooks());
+
+export const handleCreateWebhook = (input: CreateWebhookInput) =>
+  jsonCall(
+    "create webhook",
+    () => webhooksApi.createWebhook(input),
+    "secret is shown only once: give it to the user to verify webhook signatures.",
+  );
+
+export const handleGetWebhook = (input: WebhookIdInput) =>
+  jsonCall("get webhook", () => webhooksApi.getWebhook(input.webhook_id));
+
+export const handleUpdateWebhook = ({ webhook_id, ...body }: UpdateWebhookInput) =>
+  jsonCall("update webhook", () =>
+    webhooksApi.updateWebhook(webhook_id, {
+      ...(body.url !== undefined ? { url: body.url } : {}),
+      ...(body.events !== undefined ? { events: body.events } : {}),
+      ...(body.active !== undefined ? { active: body.active } : {}),
+    }),
+  );
+
+export const handleDeleteWebhook = (input: WebhookIdInput) =>
+  jsonCall("delete webhook", () => webhooksApi.deleteWebhook(input.webhook_id), "Webhook deleted.");
+
+export const handleListWebhookDeliveries = ({ webhook_id, ...query }: ListWebhookDeliveriesInput) =>
+  jsonCall("list webhook deliveries", () =>
+    webhooksApi.listWebhookDeliveries(webhook_id, {
+      ...(query.limit !== undefined ? { limit: query.limit } : {}),
+      ...(query.before !== undefined ? { before: query.before } : {}),
+    }),
+  );
+
+export const handleTestWebhook = (input: WebhookIdInput) =>
+  jsonCall("test webhook", () => webhooksApi.testWebhook(input.webhook_id));
