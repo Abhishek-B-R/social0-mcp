@@ -1,6 +1,6 @@
 # Social0 MCP
 
-[![Abhishek-B-R/social0-mcp MCP server](https://glama.ai/mcp/servers/Abhishek-B-R/social0-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Abhishek-B-R/social0-mcp)
+[![Abhishek-B-R/social0-mcp MCP server](https://glama.ai/mcp/servers/Abhishek-B-R/social0-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Abhishek-B-R/social0-mcp) [![Wellknown: live](https://wellknown.network/agents/social0-mcp/badge.svg)](https://wellknown.network/agents/social0-mcp)
 
 Post to **Instagram, TikTok, YouTube, X, LinkedIn, Facebook, Pinterest, Threads, and Bluesky** from Claude, Cursor, ChatGPT, and other AI apps: in plain English.
 
